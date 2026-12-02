@@ -116,7 +116,7 @@
     { k: 'IMPLIED VALUE', v: money(totalImplied), s: 'summed over the board · rank 1 ' + (top ? top.name + ' ' + money(top.implied_value_usd) : '—') },
     { k: 'OUT-OF-SAMPLE MISS', v: '×' + (ve.curve_wf || '—'), s: 'walk-forward, size curve · flat multiple ×' + (ve.flat_wf || '—') },
     { k: 'RANGE HOLDS', v: Math.round((ve.range_honesty_p25 || 0) * 100) + '% · ' + Math.round((ve.range_honesty_p10 || 0) * 100) + '%', s: 'of held-out caps inside P25–P75 (50% stated) · P10–P90 (80% stated)' },
-    { k: 'LAUNCH ODDS, HELD OUT', v: 'Brier ' + (oe.age_brier_10fold || '—'), s: 'ten-fold vs base ' + (oe.base_brier || '—') + ' · walk-forward accuracy ' + (oe.wf_accuracy || '—') + ' vs base ' + (oe.wf_base_accuracy || '—') },
+    { k: 'LAUNCH ODDS, HELD OUT', v: 'Brier ' + (oe.main_brier_10fold || '—'), s: 'ten-fold vs base ' + (oe.base_brier || '—') + ' · walk-forward accuracy ' + (oe.main_wf_accuracy || '—') + ' vs base ' + (oe.wf_base_accuracy || '—') },
     { k: 'WORTH FARMING', v: String(farmCounts.FARM || 0) + ' of ' + D.board_size, s: (farmCounts.MARGINAL || 0) + ' marginal · ' + (farmCounts.SKIP || 0) + ' skip · at $10,000, 7%, 12 weeks' },
   ].map(function (b) {
     return '<div class="kpi-box"><span>' + b.k + '</span><b>' + b.v + '</b><span class="kpi-sub">' + esc(b.s) + '</span></div>';
@@ -169,10 +169,11 @@
     '<p class="ev-note">Walk-forward: the ' + (ve.wf_train_n || '—') + ' traded tokens listed before ' + (ve.wf_cutoff || '—') + ' price the ' + (ve.wf_test_n || '—') + ' listed after. Fitted, ± bootstrap s.e. (' + (D.model.bootstrap_refits || 200) + ' refits): slope ' + (D.fit.slope || '—') + ' ± ' + (ve.bootstrap_slope_se || '—') + '; multiple at $100M TVL ' + money(ve.bootstrap_base_usd) + ' ± ' + money(ve.bootstrap_base_se_usd) + '.</p></div>' +
     '<div class="ev-card"><h3>Launch odds — Brier score, ' + (oe.peers_n || 0) + ' peers</h3>' +
     '<table><thead><tr><th>Model</th><th class="num">In-sample</th><th class="num">Ten-fold</th><th class="num">Base rate</th></tr></thead><tbody>' +
-    '<tr><td>age curve (the odds)</td><td class="num">' + (oe.age_brier_in_sample || '—') + '</td><td class="num">' + (oe.age_brier_10fold || '—') + '</td><td class="num">' + (oe.base_brier || '—') + '</td></tr>' +
+    '<tr><td>age + size + growth (the odds)</td><td class="num">' + (oe.main_brier_in_sample || '—') + '</td><td class="num">' + (oe.main_brier_10fold || '—') + '</td><td class="num">' + (oe.base_brier || '—') + '</td></tr>' +
+    '<tr><td>age curve alone</td><td class="num">' + (oe.age_brier_in_sample || '—') + '</td><td class="num">' + (oe.age_brier_10fold || '—') + '</td><td class="num">' + (oe.base_brier || '—') + '</td></tr>' +
     '<tr><td>age + category + size + growth</td><td class="num">—</td><td class="num">' + (oe.full_brier_10fold || '—') + '</td><td class="num">' + (oe.base_brier || '—') + '</td></tr>' +
     '</tbody></table>' +
-    '<p class="ev-note">The fuller model wins the ten-fold test by a little, but it punishes new categories that have not had time to record a token, so the board uses the age curve alone. Walk-forward accuracy ' + (oe.wf_accuracy || '—') + ' against a base rate of ' + (oe.wf_base_accuracy || '—') + ' — the odds tie the base rate walk-forward: the later peers are mostly young protocols that have not had time to record a token, so the model adds nothing forward in time.</p></div>' +
+    '<p class="ev-note">The three-feature model beats the age curve on both blind tests (ten-fold ' + (oe.main_brier_10fold || '—') + ' vs ' + (oe.age_brier_10fold || '—') + '; walk-forward Brier ' + (oe.main_wf_brier || '—') + '), with no category-share term. The fuller model wins the ten-fold test by a little more, but it punishes new categories that have not had time to record a token, so the board does not use it. Walk-forward accuracy ' + (oe.main_wf_accuracy || '—') + ' against a base rate of ' + (oe.wf_base_accuracy || '—') + ' — still below the base rate: the later peers are mostly young protocols that have not had time to record a token, so the model adds nothing forward in time, and the page says so instead of hiding it.</p></div>' +
     '<div class="ev-card"><h3>Is the printed range honest?</h3>' +
     '<table><thead><tr><th>Range, stated</th><th class="num">Held-out caps inside</th></tr></thead><tbody>' +
     '<tr><td>inside P25–P75, stated 50%</td><td class="num">' + Math.round((ve.range_honesty_p25 || 0) * 100) + '%</td></tr>' +
@@ -192,13 +193,13 @@
   }
   var oddsNote = document.getElementById('oddsNote');
   if (oddsNote) {
-    oddsNote.textContent = 'Launch odds, held out: the age curve scores a ten-fold Brier of ' + (oe.age_brier_10fold || '—') +
-      ' against a base rate of ' + (oe.base_brier || '—') + ' (in-sample ' + (oe.age_brier_in_sample || '—') + '). ' +
+    oddsNote.textContent = 'Launch odds, held out: the three-feature model (age, size, 7-day growth) scores a ten-fold Brier of ' + (oe.main_brier_10fold || '—') +
+      ' against a base rate of ' + (oe.base_brier || '—') + ' (in-sample ' + (oe.main_brier_in_sample || '—') + '), beating the age-only curve (' + (oe.age_brier_10fold || '—') + ') on both blind tests. ' +
       'The fuller model (age, category token share, size, 7-day growth) scores ' + (oe.full_brier_10fold || '—') +
       ' on the same ten-fold test — a little better — but it punishes new categories that have not had time to record a token: ' +
-      'Risk Curators score 0.12 where the age curve says 0.31, so the board uses the age curve alone. ' +
-      'Walk-forward accuracy is ' + (oe.wf_accuracy || '—') + ' against a base rate of ' + (oe.wf_base_accuracy || '—') +
-      ' (' + (oe.wf_train_n || '—') + ' older peers train, ' + (oe.wf_test_n || '—') + ' newer test): the odds tie the base rate walk-forward, and the page says so instead of hiding it.';
+      'Risk Curators score 0.12 where the age curve says 0.31, so the board does not use it. ' +
+      'Walk-forward Brier is ' + (oe.main_wf_brier || '—') + ' and accuracy ' + (oe.main_wf_accuracy || '—') + ' against a base rate of ' + (oe.wf_base_accuracy || '—') +
+      ' (' + (oe.wf_train_n || '—') + ' older peers train, ' + (oe.wf_test_n || '—') + ' newer test): the odds still fall short of the base rate walk-forward, and the page says so instead of hiding it.';
   }
 
   // Filter options.
@@ -310,7 +311,7 @@
       '<div class="factor"><span>Base multiple at $100M TVL</span><b>' + money(ve.bootstrap_base_usd) + '</b><code>± ' + money(ve.bootstrap_base_se_usd) + ' (bootstrap s.e.)</code></div>' +
       '<div class="factor"><span>Size curve</span><b>× ' + (D.fit.slope || '—') + ' slope</b><code>log(mcap) = ' + (D.fit.intercept || '—') + ' + slope × log(TVL), ± ' + (ve.bootstrap_slope_se || '—') + '</code></div>' +
       '<div class="factor"><span>Category multiple, for reference</span><b>× ' + r.category_multiple.toFixed(3) + '</b><code>' + esc(r.category || 'Uncategorised') + ' median would price it at ' + money(r.category_estimate_usd) + ' — the old rule, not this board’s</code></div>' +
-      '<div class="factor"><span>Launch odds</span><b>' + odds(r.token_odds) + '</b><code>forward two-year hazard from the peers’ age curve</code></div>' +
+      '<div class="factor"><span>Launch odds</span><b>' + odds(r.token_odds) + '</b><code>forward two-year hazard from the peers’ record (age, size, growth)</code></div>' +
       '<div class="factor"><span>Implied value</span><b class="gold">' + money(r.implied_value_usd) + '</b><code>' + money(r.launch_value_usd) + ' × ' + odds(r.token_odds) + ' · rank #' + r.rank + '</code></div>' +
       '</div>';
     // Nearest priced comparables: same-category traded tokens.
