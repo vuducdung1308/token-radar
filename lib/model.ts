@@ -1,4 +1,4 @@
-// The token radar's model (radar-7): one snapshot of the protocol universe in, one ranked board out.
+// The token radar's model (radar-8): one snapshot of the protocol universe in, one ranked board out.
 //
 // The board ranks the 198 launch candidates, strongest first, each by an implied launch
 // value the radar can defend: the value if the protocol launched a token, times the launch
@@ -32,19 +32,22 @@
 // kept set is a result, not a choice.
 //
 // The launch odds are the peers' record, not a prediction. A logistic curve fitted on the
-// 442 peers — every protocol that is not itself a product of another token — gives F(age),
-// the share of peers that record a token by a given age. The odds for a candidate of age a
-// are the forward two-year hazard, [F(a + 2y) - F(a)] / [1 - F(a)]: the share of peers
-// that reach age a with no token and record one in the next two years. Young protocols get
-// high odds (a 56-day protocol: 0.53) and old ones low odds (a 1.5-year protocol with no
-// token: 0.31), because the peers' record says so. The odds model is tested the same way:
-// ten-fold Brier 0.228 against a base rate of 0.247, and the walk-forward accuracy ties
-// the base rate (0.682 against 0.682) — the later peers are mostly young protocols that
-// have not had time to record a token, so the model adds nothing forward in time, and the
-// dashboard says so. A fuller model with category share, size and growth does a little
-// better on the ten-fold test (0.214) but punishes new categories that have not had time
-// to record a token — Risk Curators score 0.12 where the age curve says 0.31 — so the
-// board uses the age curve alone and prints the fuller model's score next to it.
+// 442 peers — every protocol that is not itself a product of another token — gives F(age,
+// size, growth), the share of peers that record a token by a given age at that size and
+// growth. The odds for a candidate of age a are the forward two-year hazard, [F(a + 2y) -
+// F(a)] / [1 - F(a)], at its own size and growth: the share of peers that reach age a
+// with no token and record one in the next two years. Young, large, fast-growing protocols
+// get high odds (Nonce Capital: 0.62) and old ones low odds (Steakhouse Financial: 0.32),
+// because the peers' record says so. The odds model uses three features — log years listed,
+// log TVL, clamped 7-day growth — and no category share: the four-feature model does a
+// little better on the ten-fold test (0.214 against 0.220) but its category-share term
+// punishes new categories that have not had time to record a token — Risk Curators score
+// 0.12 where the age curve says 0.31 — so the board uses the three-feature model and
+// prints both scores next to it. The three-feature model is tested the same way: ten-fold
+// Brier 0.220 against a base rate of 0.247 and the age-only curve's 0.228, and walk-forward
+// Brier 0.249 with accuracy 0.677 against the base rate's 0.682 — the later peers are
+// mostly young protocols that have not had time to record a token, so the model still adds
+// nothing forward in time, and the dashboard says so.
 //
 // The uncertainty range on each row is the curve's own held-out error: the 25th and 75th
 // percentile (and the 10th and 90th) of the leave-one-out log-residuals, applied to the
@@ -118,7 +121,7 @@ export const MODEL: ModelConstants = {
 };
 
 /** The model's version label: the dashboard names it and the rules quote it. */
-export const MODEL_VERSION = 'radar-7';
+export const MODEL_VERSION = 'radar-8';
 
 /** A farm step: the action, what it costs, how long it takes, and the hands-on minutes. */
 export interface FarmStep {
@@ -271,6 +274,13 @@ export interface OddsEvidence {
   age_brier_in_sample: number;
   age_brier_10fold: number;
   full_brier_10fold: number;
+  main_brier_in_sample: number;
+  main_brier_10fold: number;
+  main_wf_brier: number;
+  main_wf_accuracy: number;
+  main_w: number[];
+  main_mu: number[];
+  main_sd: number[];
   wf_accuracy: number;
   wf_base_accuracy: number;
   wf_train_n: number;
@@ -903,19 +913,21 @@ function categoryTokenShare(train: SnapshotProtocol[], k: number): { share: Map<
   return { share, overall };
 }
 
+/** The main odds model's columns: log years listed, log TVL, clamped 7-day growth — no category share. */
+const ODDS_MAIN_COLS = [0, 2, 3];
+
 /** Standardised logistic regression by gradient descent: deterministic, no randomness. */
 function fitLogistic(
   train: SnapshotProtocol[],
   asOf: string,
   share: Map<string, number>,
   overall: number,
-  useFull: boolean,
+  cols: number[],
   model: ModelConstants,
   iters = 1500,
 ): { w: number[]; mu: number[]; sd: number[] } {
   const raw = train.map((p) => oddsFeatures(p, asOf, share, overall, null, model));
-  const dim = useFull ? 4 : 1;
-  const cols = useFull ? [0, 1, 2, 3] : [0];
+  const dim = cols.length;
   const mu = cols.map((c) => raw.reduce((s, r) => s + r[c]!, 0) / raw.length);
   const sd = cols.map((c, i) => {
     const v = raw.reduce((s, r) => s + (r[c]! - mu[i]!) * (r[c]! - mu[i]!), 0) / raw.length;
@@ -944,12 +956,11 @@ function predictLogistic(
   share: Map<string, number>,
   overall: number,
   fit: { w: number[]; mu: number[]; sd: number[] },
-  useFull: boolean,
+  cols: number[],
   ageOverride: number | null,
   model: ModelConstants,
 ): number {
   const raw = oddsFeatures(p, asOf, share, overall, ageOverride, model);
-  const cols = useFull ? [0, 1, 2, 3] : [0];
   const x = [1, ...cols.map((c, i) => (raw[c]! - fit.mu[i]!) / fit.sd[i]!)];
   return sigmoid(x.reduce((s, v, j) => s + fit.w[j]! * v, 0));
 }
@@ -960,13 +971,13 @@ function brierScore(
   share: Map<string, number>,
   overall: number,
   fit: { w: number[]; mu: number[]; sd: number[] },
-  useFull: boolean,
+  cols: number[],
   model: ModelConstants,
 ): number {
   if (ps.length === 0) return 0;
   let s = 0;
   for (const p of ps) {
-    const pr = predictLogistic(p, asOf, share, overall, fit, useFull, null, model);
+    const pr = predictLogistic(p, asOf, share, overall, fit, cols, null, model);
     const y = p.symbol !== null ? 1 : 0;
     s += (pr - y) * (pr - y);
   }
@@ -974,21 +985,25 @@ function brierScore(
 }
 
 /**
- * The launch-odds evidence. The age-only logistic curve is fitted on the 442 peers; the
- * ten-fold Brier (folds by slug hash) and the walk-forward accuracy (older peers train,
- * newer peers test, called right at 0.5 against the base rate's accuracy) are computed from
- * the snapshot. The fuller four-feature model is fitted the same way and its ten-fold Brier
- * is printed next to the age-only model's, so the choice of the simpler curve is measured.
+ * The launch-odds evidence. The main model is a three-feature logistic curve (log years
+ * listed, log TVL, clamped 7-day growth — no category share) fitted on the 442 peers; the
+ * age-only curve and the fuller four-feature model are fitted the same way and printed
+ * next to it, so the choice is measured. The ten-fold Brier (folds by slug hash) and the
+ * walk-forward Brier and accuracy (older peers train, newer peers test, called at 0.5
+ * against the base rate's accuracy) are computed from the snapshot.
  */
 export function oddsEvidence(snapshot: Snapshot, model: ModelConstants = MODEL): OddsEvidence {
   const asOf = snapshot.as_of;
   const peers = oddsPeers(snapshot);
   const { share, overall } = categoryTokenShare(peers, model.cat_shrink_k);
   const baseBrier = overall * (1 - overall);
-  const ageFit = fitLogistic(peers, asOf, share, overall, false, model);
-  const fullFit = fitLogistic(peers, asOf, share, overall, true, model);
-  const ageInSample = brierScore(peers, asOf, share, overall, ageFit, false, model);
-  // Ten-fold Brier for both models, folds by slug hash.
+  const mainFit = fitLogistic(peers, asOf, share, overall, ODDS_MAIN_COLS, model);
+  const ageFit = fitLogistic(peers, asOf, share, overall, [0], model);
+  const fullFit = fitLogistic(peers, asOf, share, overall, [0, 1, 2, 3], model);
+  const mainInSample = brierScore(peers, asOf, share, overall, mainFit, ODDS_MAIN_COLS, model);
+  const ageInSample = brierScore(peers, asOf, share, overall, ageFit, [0], model);
+  // Ten-fold Brier for all three models, folds by slug hash.
+  let mainFoldErr = 0;
   let ageFoldErr = 0;
   let fullFoldErr = 0;
   let foldN = 0;
@@ -997,22 +1012,28 @@ export function oddsEvidence(snapshot: Snapshot, model: ModelConstants = MODEL):
     const tr = peers.filter((p) => slugHash(p.slug) % 10 !== k);
     if (te.length === 0 || tr.length === 0) continue;
     const { share: sh, overall: ov } = categoryTokenShare(tr, model.cat_shrink_k);
-    const af = fitLogistic(tr, asOf, sh, ov, false, model, 800);
-    const ff = fitLogistic(tr, asOf, sh, ov, true, model, 800);
-    ageFoldErr += brierScore(te, asOf, sh, ov, af, false, model) * te.length;
-    fullFoldErr += brierScore(te, asOf, sh, ov, ff, true, model) * te.length;
+    const mf = fitLogistic(tr, asOf, sh, ov, ODDS_MAIN_COLS, model, 800);
+    const af = fitLogistic(tr, asOf, sh, ov, [0], model, 800);
+    const ff = fitLogistic(tr, asOf, sh, ov, [0, 1, 2, 3], model, 800);
+    mainFoldErr += brierScore(te, asOf, sh, ov, mf, ODDS_MAIN_COLS, model) * te.length;
+    ageFoldErr += brierScore(te, asOf, sh, ov, af, [0], model) * te.length;
+    fullFoldErr += brierScore(te, asOf, sh, ov, ff, [0, 1, 2, 3], model) * te.length;
     foldN += te.length;
   }
+  const main10 = foldN === 0 ? 0 : mainFoldErr / foldN;
   const age10 = foldN === 0 ? 0 : ageFoldErr / foldN;
   const full10 = foldN === 0 ? 0 : fullFoldErr / foldN;
-  // Walk-forward accuracy: peers listed before the median listing date train, newer test.
+  // Walk-forward Brier and accuracy: peers listed before the median listing date train, newer test.
   const dated = peers.filter((p) => p.listed_at !== null).map((p) => p.listed_at!).sort();
   const cutoff = dated[Math.floor(dated.length / 2)] ?? '2024-07-15';
   const trW = peers.filter((p) => p.listed_at !== null && p.listed_at < cutoff);
   const teW = peers.filter((p) => p.listed_at !== null && p.listed_at >= cutoff);
   const { share: shW, overall: ovW } = categoryTokenShare(trW, model.cat_shrink_k);
-  const wfFit = fitLogistic(trW, asOf, shW, ovW, false, model);
-  const wfAcc = teW.length === 0 ? 0 : teW.filter((p) => (predictLogistic(p, asOf, shW, ovW, wfFit, false, null, model) >= 0.5) === (p.symbol !== null)).length / teW.length;
+  const wfMainFit = fitLogistic(trW, asOf, shW, ovW, ODDS_MAIN_COLS, model);
+  const wfFit = fitLogistic(trW, asOf, shW, ovW, [0], model);
+  const mainWfBrier = brierScore(teW, asOf, shW, ovW, wfMainFit, ODDS_MAIN_COLS, model);
+  const mainWfAcc = teW.length === 0 ? 0 : teW.filter((p) => (predictLogistic(p, asOf, shW, ovW, wfMainFit, ODDS_MAIN_COLS, null, model) >= 0.5) === (p.symbol !== null)).length / teW.length;
+  const wfAcc = teW.length === 0 ? 0 : teW.filter((p) => (predictLogistic(p, asOf, shW, ovW, wfFit, [0], null, model) >= 0.5) === (p.symbol !== null)).length / teW.length;
   const teTok = teW.filter((p) => p.symbol !== null).length;
   const wfBase = teW.length === 0 ? 0 : Math.max(teTok, teW.length - teTok) / teW.length;
   return {
@@ -1022,6 +1043,13 @@ export function oddsEvidence(snapshot: Snapshot, model: ModelConstants = MODEL):
     age_brier_in_sample: round4(ageInSample),
     age_brier_10fold: round4(age10),
     full_brier_10fold: round4(full10),
+    main_brier_in_sample: round4(mainInSample),
+    main_brier_10fold: round4(main10),
+    main_wf_brier: round4(mainWfBrier),
+    main_wf_accuracy: round3(mainWfAcc),
+    main_w: mainFit.w,
+    main_mu: mainFit.mu,
+    main_sd: mainFit.sd,
     wf_accuracy: round3(wfAcc),
     wf_base_accuracy: round3(wfBase),
     wf_train_n: trW.length,
@@ -1034,9 +1062,10 @@ export function oddsEvidence(snapshot: Snapshot, model: ModelConstants = MODEL):
 }
 
 /**
- * One candidate's launch odds: the forward two-year hazard from the peers' age curve.
- * F(age) is the share of peers that record a token by that age; the odds are the share of
- * the peers that reach the candidate's age with no token and record one in the next two
+ * One candidate's launch odds: the forward two-year hazard from the main three-feature
+ * odds model, at the candidate's own size and growth. F(age) is the share of peers that
+ * record a token by that age at that size and growth; the odds are the share of the
+ * peers that reach the candidate's age with no token and record one in the next two
  * years. Unknown age counts as 365 days.
  */
 export function launchOdds(
@@ -1046,10 +1075,10 @@ export function launchOdds(
   model: ModelConstants = MODEL,
 ): { odds: number; fNow: number; f2y: number } {
   const age = ageDays(snapshot.as_of, p.listed_at) ?? model.unknown_age_days;
-  const f = (a: number): number => {
-    const x = (Math.log(Math.max(a, 30) / 365) - odds.logit_mu) / odds.logit_sd;
-    return sigmoid(odds.logit_const + odds.logit_slope * x);
-  };
+  const peers = oddsPeers(snapshot);
+  const { share, overall } = categoryTokenShare(peers, model.cat_shrink_k);
+  const fit = { w: odds.main_w, mu: odds.main_mu, sd: odds.main_sd };
+  const f = (a: number): number => predictLogistic(p, snapshot.as_of, share, overall, fit, ODDS_MAIN_COLS, a, model);
   const fNow = f(age);
   const f2y = f(age + model.odds_horizon_days);
   const o = Math.max(0, Math.min(0.99, (f2y - fNow) / Math.max(1e-9, 1 - fNow)));
